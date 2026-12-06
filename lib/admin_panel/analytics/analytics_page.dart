@@ -261,10 +261,19 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
 
             for (var doc in progressDocs) {
               final data = doc.data();
-              totalScenarioCompletions += (data['tamamlanan_senaryolar'] as List?)?.length ?? 0;
+              final bolumlerList = (data['tamamlanan_bolumler'] as List?) ?? (data['tamamlanan_senaryolar'] as List?) ?? [];
+              final Set<String> benzersizSenaryolar = {};
+              for (var b in bolumlerList) {
+                final str = b.toString();
+                if (str.isNotEmpty) {
+                  benzersizSenaryolar.add(str.contains('_') ? str.split('_')[0] : str);
+                }
+              }
+
+              totalScenarioCompletions += benzersizSenaryolar.length;
               totalStoriesRead += (data['okunan_hikayeler'] as List?)?.length ?? 0;
               totalVideosWatched += (data['izlenen_videolar'] as List?)?.length ?? 0;
-              totalPointsEarned += (data['puan'] as num?)?.toInt() ?? (data['toplam_puan'] as num?)?.toInt() ?? 0;
+              totalPointsEarned += (data['toplam_puan'] as num?)?.toInt() ?? (data['puan'] as num?)?.toInt() ?? 0;
             }
 
             return LayoutBuilder(

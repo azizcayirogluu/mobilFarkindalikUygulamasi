@@ -31,7 +31,7 @@ class ExcelExporterService {
     try {
       final excel = Excel.createExcel();
 
-      // Varsayılan 'Sheet1' sayfasını sil veya yeniden adlandır
+      // Varsayılan 'Sheet1' sayfasını temizle
       const String defaultSheet = 'Sheet1';
 
       // 1. Yönetici Özeti (Executive Summary)
@@ -41,7 +41,7 @@ class ExcelExporterService {
         excel.delete(defaultSheet);
       }
 
-      // Verileri Firestore'dan çek (Performans için batched get)
+      // Verileri Firestore'dan çek
       final usersSnap = await _firestore.collection('users').get();
       final progressSnap = await _firestore.collection('usersProgress').get();
       final scenariosSnap = await _firestore.collection('scenarios').get();
@@ -51,9 +51,18 @@ class ExcelExporterService {
       final badgesSnap = await _firestore.collection('badges').get();
 
       final int totalUsers = usersSnap.docs.length;
-      final int totalProgressDocs = progressSnap.docs.length;
 
-      // Filtreleme tarih aralığındaki yeni kullanıcılar ve aktifler
+      // Kullanıcı İsim Haritası (UID -> Kullanıcı Adı)
+      final Map<String, String> userNamesMap = {};
+      for (var doc in usersSnap.docs) {
+        final d = doc.data();
+        final name = d['kullaniciAdi']?.toString() ?? d['displayName']?.toString() ?? '';
+        if (name.isNotEmpty) {
+          userNamesMap[doc.id] = name;
+        }
+      }
+
+      // Filtreleme tarih aralığındaki yeni kayıtlar ve aktifler
       int newUsersCount = 0;
       int activeUsersCount = 0;
       int notificationsEnabledCount = 0;
@@ -87,25 +96,36 @@ class ExcelExporterService {
         }
       }
 
-      // İlerleme toplamları
+      // İlerleme kümülatif toplamları
       int totalScenarioCompletions = 0;
       int totalStoriesRead = 0;
       int totalVideosWatched = 0;
       int totalBadgesEarned = 0;
+      int totalDetectiveSolved = 0;
       int totalPointsEarned = 0;
 
       for (var doc in progressSnap.docs) {
         final data = doc.data();
-        final senaryolar = (data['tamamlanan_senaryolar'] as List?)?.length ?? 0;
+        final bolumlerList = (data['tamamlanan_bolumler'] as List?) ?? (data['tamamlanan_senaryolar'] as List?) ?? [];
+        final Set<String> benzersizSenaryolar = {};
+        for (var b in bolumlerList) {
+          final str = b.toString();
+          if (str.isNotEmpty) {
+            benzersizSenaryolar.add(str.contains('_') ? str.split('_')[0] : str);
+          }
+        }
+
         final hikayeler = (data['okunan_hikayeler'] as List?)?.length ?? 0;
         final videolar = (data['izlenen_videolar'] as List?)?.length ?? 0;
         final rozetler = (data['rozetler'] as List?)?.length ?? 0;
-        final puan = (data['puan'] as num?)?.toInt() ?? (data['toplam_puan'] as num?)?.toInt() ?? 0;
+        final dedektif = (data['bilinen_dedektif_sorulari'] as List?)?.length ?? 0;
+        final puan = (data['toplam_puan'] as num?)?.toInt() ?? (data['puan'] as num?)?.toInt() ?? 0;
 
-        totalScenarioCompletions += senaryolar;
+        totalScenarioCompletions += benzersizSenaryolar.length;
         totalStoriesRead += hikayeler;
         totalVideosWatched += videolar;
         totalBadgesEarned += rozetler;
+        totalDetectiveSolved += dedektif;
         totalPointsEarned += puan;
       }
 
@@ -124,6 +144,7 @@ class ExcelExporterService {
         totalScenarioCompletions: totalScenarioCompletions,
         totalStoriesRead: totalStoriesRead,
         totalVideosWatched: totalVideosWatched,
+        totalDetectiveSolved: totalDetectiveSolved,
         totalBadgesEarned: totalBadgesEarned,
         totalPointsEarned: totalPointsEarned,
         totalScenarios: scenariosSnap.docs.length,
@@ -139,7 +160,7 @@ class ExcelExporterService {
 
       // --- SHEET 3: 3_Ilerleme_Ham_Veri ---
       final sheetProgress = excel['3_Ilerleme_Ham_Veri'];
-      _buildProgressRawSheet(sheetProgress, progressSnap.docs);
+      _buildProgressRawSheet(sheetProgress, progressSnap.docs, userNamesMap);
 
       // --- SHEET 4: 4_Senaryo_Katalogu ---
       final sheetScenarios = excel['4_Senaryo_Katalogu'];
@@ -153,15 +174,14 @@ class ExcelExporterService {
       final sheetVideos = excel['6_Video_Katalogu'];
       _buildVideosSheet(sheetVideos, videosSnap.docs);
 
-      // --- SHEET 7: 7_Metrik_Dokumantasyonu_Eksikler ---
+      // --- SHEET 7: 7_Metrik_Dokumantasyonu ---
       final sheetDocs = excel['7_Metrik_Dokumantasyonu'];
       _buildMetricsDocsSheet(sheetDocs);
 
-      // Dosya ismi oluştur: kahraman_dostum_analiz_YYYYMMDD.xlsx
+      // Dosya ismi: kahraman_dostum_analiz_YYYYMMDD_HHMM.xlsx
       final dateStr = DateFormat('yyyyMMdd_HHmm').format(DateTime.now());
       final fileName = 'kahraman_dostum_analiz_raporu_$dateStr.xlsx';
 
-      // Excel verisini byte dizisine dönüştür
       final List<int>? fileBytes = excel.save();
       if (fileBytes == null || fileBytes.isEmpty) {
         return ExcelExportResult(
@@ -171,7 +191,6 @@ class ExcelExporterService {
         );
       }
 
-      // Kaydet / İndir
       final savedPath = await saver.saveAndShareBytes(
         fileName,
         fileBytes,
@@ -207,6 +226,7 @@ class ExcelExporterService {
     required int totalScenarioCompletions,
     required int totalStoriesRead,
     required int totalVideosWatched,
+    required int totalDetectiveSolved,
     required int totalBadgesEarned,
     required int totalPointsEarned,
     required int totalScenarios,
@@ -233,7 +253,8 @@ class ExcelExporterService {
       ['Kullanıcı İstatistikleri', 'Bildirim İzin Oranı (%)', totalUsers > 0 ? '${((notificationsEnabledCount / totalUsers) * 100).toStringAsFixed(1)}%' : '0%', 'Bildirimleri açık olan kullanıcı yüzdesi'],
       ['Kullanıcı Demografisi', '6-12 Yaş Grubu Sayısı', group6to12Count, 'İlkokul / Ortaokul yaş grubu kullanıcı hacmi'],
       ['Kullanıcı Demografisi', '13-18 Yaş Grubu Sayısı', group13to18Count, 'Lise yaş grubu kullanıcı hacmi'],
-      ['İçerik Etkileşimleri', 'Toplam Senaryo Tamamlama', totalScenarioCompletions, 'Kullanıcıların tamamladığı toplam senaryo sayısı'],
+      ['İçerik Etkileşimleri', 'Toplam Tamamlanan Senaryo', totalScenarioCompletions, 'Kullanıcıların bitirdiği toplam benzersiz senaryo sayısı'],
+      ['İçerik Etkileşimleri', 'Çözülen Siber Dedektif Sorusu', totalDetectiveSolved, 'Siber dedektif modülünde bilinen soru sayısı'],
       ['İçerik Etkileşimleri', 'Toplam Okunan Hikaye', totalStoriesRead, 'Kullanıcıların bitirdiği toplam öykü sayısı'],
       ['İçerik Etkileşimleri', 'Toplam İzlenen Video', totalVideosWatched, 'Kullanıcıların izlediği toplam eğitim videosu'],
       ['Başarı & Puan', 'Kazanılan Toplam Rozet', totalBadgesEarned, 'Kullanıcılara dağıtılan toplam rozet adedi'],
@@ -276,7 +297,7 @@ class ExcelExporterService {
 
       sheet.appendRow([
         TextCellValue(doc.id),
-        TextCellValue(data['kullaniciAdi']?.toString() ?? 'Anonim'),
+        TextCellValue(data['kullaniciAdi']?.toString() ?? data['displayName']?.toString() ?? 'Kahraman Kullanıcı'),
         TextCellValue(data['yasGrubu']?.toString() ?? '6-12'),
         TextCellValue(kayitTarihi != null ? dateFormat.format(kayitTarihi) : ''),
         TextCellValue(sonGorulme != null ? dateFormat.format(sonGorulme) : ''),
@@ -287,16 +308,26 @@ class ExcelExporterService {
     }
   }
 
-  void _buildProgressRawSheet(Sheet sheet, List<QueryDocumentSnapshot<Map<String, dynamic>>> docs) {
+  void _buildProgressRawSheet(
+    Sheet sheet,
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+    Map<String, String> userNamesMap,
+  ) {
     sheet.appendRow([
       TextCellValue('Kullanici_ID'),
+      TextCellValue('Kullanici_Adi'),
       TextCellValue('Tamamlanan_Senaryo_Sayisi'),
+      TextCellValue('Tamamlanan_Bolum_Sayisi'),
+      TextCellValue('Bilinen_Dedektif_Soru_Sayisi'),
       TextCellValue('Okunan_Hikaye_Sayisi'),
       TextCellValue('Izlenen_Video_Sayisi'),
       TextCellValue('Kazanilan_Rozet_Sayisi'),
       TextCellValue('Toplam_Puan'),
       TextCellValue('Toplam_Sure_Dk'),
       TextCellValue('Hatali_Cevap_Sayisi'),
+      TextCellValue('Siber_Dost_Mesaj_Sayisi'),
+      TextCellValue('Kalan_Siber_Dost_Hakki'),
+      TextCellValue('Risk_Durumu'),
       TextCellValue('Son_Islem_Tarihi'),
     ]);
 
@@ -304,25 +335,54 @@ class ExcelExporterService {
 
     for (var doc in docs) {
       final data = doc.data();
-      final senaryolar = (data['tamamlanan_senaryolar'] as List?)?.length ?? 0;
-      final hikayeler = (data['okunan_hikayeler'] as List?)?.length ?? 0;
-      final videolar = (data['izlenen_videolar'] as List?)?.length ?? 0;
-      final rozetler = (data['rozetler'] as List?)?.length ?? 0;
-      final puan = (data['puan'] as num?)?.toInt() ?? (data['toplam_puan'] as num?)?.toInt() ?? 0;
+
+      // Kullanıcı Adı Belirleme (usersProgress.kullaniciAdi -> usersMap -> Anonim)
+      final String kullaniciAdi = data['kullaniciAdi']?.toString() ??
+          userNamesMap[doc.id] ??
+          'Kahraman Kullanıcı';
+
+      // Tamamlanan bölümler ve benzersiz senaryo sayısı
+      final List bolumlerList = (data['tamamlanan_bolumler'] as List?) ?? (data['tamamlanan_senaryolar'] as List?) ?? [];
+      final Set<String> benzersizSenaryolar = {};
+      for (var b in bolumlerList) {
+        final str = b.toString();
+        if (str.isNotEmpty) {
+          benzersizSenaryolar.add(str.contains('_') ? str.split('_')[0] : str);
+        }
+      }
+
+      final int tamamlananSenaryoSayisi = benzersizSenaryolar.length;
+      final int tamamlananBolumSayisi = bolumlerList.length;
+      final int bilinenDedektifSoruSayisi = (data['bilinen_dedektif_sorulari'] as List?)?.length ?? 0;
+      final int hikayeler = (data['okunan_hikayeler'] as List?)?.length ?? 0;
+      final int videolar = (data['izlenen_videolar'] as List?)?.length ?? 0;
+      final int rozetler = (data['rozetler'] as List?)?.length ?? 0;
+      final int puan = (data['toplam_puan'] as num?)?.toInt() ?? (data['puan'] as num?)?.toInt() ?? 0;
+
       final istatistikler = data['istatistikler'] as Map<String, dynamic>?;
       final sureDk = (istatistikler?['toplam_sure_dk'] as num?)?.toInt() ?? 0;
       final hataliCevap = (istatistikler?['hatali_cevaplar'] as num?)?.toInt() ?? 0;
       final sonGuncelleme = (data['sonGuncelleme'] as Timestamp?)?.toDate();
 
+      final int siberDostMesajSayisi = (data['sohbet_gecmisi'] as List?)?.length ?? 0;
+      final int geminiHakki = (data['gemini_hakki'] as num?)?.toInt() ?? 0;
+      final String riskDurumu = data['riskDurumu']?.toString() ?? 'GÜVENLİ';
+
       sheet.appendRow([
         TextCellValue(doc.id),
-        IntCellValue(senaryolar),
+        TextCellValue(kullaniciAdi),
+        IntCellValue(tamamlananSenaryoSayisi),
+        IntCellValue(tamamlananBolumSayisi),
+        IntCellValue(bilinenDedektifSoruSayisi),
         IntCellValue(hikayeler),
         IntCellValue(videolar),
         IntCellValue(rozetler),
         IntCellValue(puan),
         IntCellValue(sureDk),
         IntCellValue(hataliCevap),
+        IntCellValue(siberDostMesajSayisi),
+        IntCellValue(geminiHakki),
+        TextCellValue(riskDurumu),
         TextCellValue(sonGuncelleme != null ? dateFormat.format(sonGuncelleme) : ''),
       ]);
     }
@@ -401,9 +461,10 @@ class ExcelExporterService {
 
     final notes = [
       ['PivotTable & Power Query Uyumluğu', 'Tüm veri sayfaları (2_Kullanicilar, 3_Ilerleme, vb.) birleştirilmemiş başlık ve veri satırları içerir. Excel\'de "Ekle -> Özet Tablo (PivotTable)" ile tek tıkla çapraz analizler oluşturabilirsiniz.'],
-      ['Çocuk Gizliliği Protekolü', 'Kullanıcı parolaları, Auth token\'ları, veli kişisel detayları ve Siber Dost özel mesaj sohbetleri hiçbir şekilde bu rapora yazılmaz.'],
-      ['Zaman Serisi (Time-Series) Notu', 'Şu anki veritabanında "usersProgress" anlık kümülatif sayıları saklamaktadır. Adım adım zaman serisi olay izleme (Event Stream / Audit Log) altyapısı için "user_events" adında zaman damgalı yeni bir koleksiyon önerilmektedir.'],
-      ['Firestore Veri Kaynakları', 'users: Profil & Demografi | usersProgress: İlerleme & Puan | scenarios, stories, videos: İçerik Kataloğu'],
+      ['Çocuk Gizliliği Protokolü', 'Kullanıcı parolaları, Auth token\'ları, veli kişisel detayları ve Siber Dost özel mesaj sohbetleri hiçbir şekilde bu rapora yazılmaz.'],
+      ['Senaryo & Bölüm Veri Yapısı', 'usersProgress içerisindeki "tamamlanan_bolumler" dizisi çözülen senaryo bölümlerini saklar. "Tamamlanan_Senaryo_Sayisi" kolonunda benzersiz senaryo sayısı, "Tamamlanan_Bolum_Sayisi" kolonunda ise toplam bölüm sayısı raporlanır.'],
+      ['Siber Dedektif Veri Yapısı', 'usersProgress içerisindeki "bilinen_dedektif_sorulari" dizisi çözülen dedektif sorularını saklar.'],
+      ['Firestore Veri Kaynakları', 'users: Profil & Demografi | usersProgress: İlerleme, Puan & Risk Durumu | scenarios, stories, videos: İçerik Kataloğu'],
     ];
 
     sheet.appendRow([TextCellValue('KONU'), TextCellValue('AÇIKLAMA & UYARILAR')]);
